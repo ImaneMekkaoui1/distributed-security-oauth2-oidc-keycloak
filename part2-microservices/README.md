@@ -1,83 +1,80 @@
-# Partie 2 — Microservices Spring Boot, Angular et Keycloak
+# Partie 2 — Architecture microservices sécurisée
 
-Activité pratique n°5 — Master SDIA, ENSET Mohammedia.
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.8-6DB33F) ![Angular](https://img.shields.io/badge/Angular-19.1-DD0031) ![Keycloak](https://img.shields.io/badge/Keycloak-26.8.2-4D4D4D) ![OpenFeign](https://img.shields.io/badge/Spring%20Cloud-OpenFeign-6DB33F)
 
-## Objectif et état de validation
+[Retour au projet](../README.md) · [Partie 1 — Keycloak](../part1-keycloak/README.md)
 
-Le TP met en place un catalogue et des commandes protégés par Spring Security, ainsi qu’une application Angular qui délègue la connexion à Keycloak. Les compilations, le test HTTP automatisé et la recette Chrome avec Keycloak 26.8.2 ont abouti. La recette Chrome a utilisé une instance jetable avec deux comptes fictifs nommés `user1` et `user2`. Une seconde recette a utilisé le véritable serveur Keycloak de la machine, la realm de travail `enset-realm` et ses comptes existants `user1` et `user2`. Le client `ecom-ui` a été créé puis vérifié par l’API d’administration. Les deux comptes ont terminé la recette dans Chromium visible avec Playwright.
+## Présentation
 
-### Références
+L'application e-commerce associe deux microservices REST, une interface Angular et un fournisseur d'identité Keycloak. L'autorisation est appliquée côté serveur selon les rôles de realm ; les appels interservices propagent le JWT courant.
 
-- Les vidéos du Pr. Mohamed Youssfi sont celles de l’énoncé. Leur contenu intégral était inaccessible pendant l’audit. [Partie 1](https://www.youtube.com/watch?v=GkdfhMiok3c), [partie 2a](https://www.youtube.com/watch?v=33B_nQgQaSs), [partie 2b](https://www.youtube.com/watch?v=YQRYMKbfJTA).
-- La documentation du projet de référence présente également deux microservices, des routes Angular, des rôles de realm et un appel Inventory depuis Order. Le projet local utilise un client Angular public avec PKCE et exige l’audience `ecom-api`. [Projet de référence](https://github.com/Hafssa-MI/S-curit-des-syst-mes-distribu-s---Oauth2-OIDC-Keycloak).
-- Angular 19.1 accepte Node 22 et TypeScript 5.7. Spring Cloud 2025.0 s’associe à Spring Boot 3.5.x. [Angular](https://angular.dev/reference/versions), [Spring Cloud](https://spring.io/projects/spring-cloud/).
-
-## Architecture
+## 1. Architecture et technologies
 
 ```mermaid
 flowchart LR
-  U[Utilisateur] --> A[Angular 4200]
-  A <-->|OIDC - Authorization Code + PKCE| K[Keycloak 8080 / enset-realm]
-  A -->|Bearer JWT| I[Inventory 8087]
-  A -->|Bearer JWT| O[Order 8088]
-  O -->|OpenFeign + même Access Token| I
-  I --> H1[(H2 products-db)]
-  O --> H2[(H2 orders-db)]
-  K -.->|Clés publiques JWKS| I
-  K -.->|Clés publiques JWKS| O
+    U[Utilisateur] --> A[Angular :4200]
+    A <-->|Code + PKCE S256| K[Keycloak :8080]
+    A -->|Bearer JWT| I[Inventory :8087]
+    A -->|Bearer JWT| O[Order :8088]
+    O -->|OpenFeign + JWT| I
+    I --> H1[(H2 products-db)]
+    O --> H2[(H2 orders-db)]
+    K -.->|JWKS| I
+    K -.->|JWKS| O
 ```
 
-- Java cible 21 ; Spring Boot 3.5.8 et Spring Cloud 2025.0.0 (OpenFeign).
-- Angular 19.1, TypeScript 5.7, keycloak-js 26.2.5. Angular 19 est conservé pour ce TP local ; utiliser Node 22 (et non Node 24 avec cette version).
-- Keycloak 26.8.2 est installé localement et a servi pour la partie 1. L’énoncé demande Keycloak 19.
-- Pas de serveur Eureka ni de Config Server : les ports sont fixes, comme dans le projet de référence qui désactive ces composants.
-- Les bases H2 sont en mémoire ; les données de démonstration sont recréées à chaque démarrage. La console H2 n'est pas exposée.
+| Composant | Version / responsabilité |
+|---|---|
+| Java | Cible 21 ; compilation vérifiée avec Temurin 25 |
+| Spring Boot / Spring Cloud | 3.5.8 / 2025.0.0 |
+| Angular / TypeScript | 19.1 / 5.7 |
+| Node.js | 22 |
+| Keycloak / keycloak-js | 26.8.2 / 26.2.5 |
+| H2 | Bases en mémoire distinctes |
 
-## 1. Configuration dans la realm existante
+Les ports sont fixes ; aucun serveur Eureka ou Config Server n'est nécessaire.
 
-Démarrer Keycloak comme dans la partie 1 :
+| Composant | Adresse |
+|---|---|
+| Keycloak | http://127.0.0.1:8080 |
+| Inventory | http://127.0.0.1:8087 |
+| Order | http://127.0.0.1:8088 |
+| Angular | http://localhost:4200 |
+
+## 2. Configuration Keycloak
+
+Conserver la realm `enset-realm` et le client `app-test`. Créer ou vérifier les comptes `user1` (USER + ADMIN) et `user2` (USER). Les mots de passe de test sont saisis localement.
 
 ```bash
-cd ~/Downloads/keycloak-26.8.2
-bin/kc.sh start-dev --http-host=127.0.0.1 --hostname=http://127.0.0.1:8080
+~/Downloads/keycloak-26.8.2/bin/kc.sh start-dev --http-host=127.0.0.1 --hostname=http://127.0.0.1:8080
 ```
 
-Ouvrir http://127.0.0.1:8080/admin/ et sélectionner `enset-realm`.
-
-Vérifier que `USER` et `ADMIN` sont des **realm roles** (majuscules). Dans Users > Role mapping, attribuer `USER` et `ADMIN` à `user1`, seulement `USER` à `user2` (créer `user2` si absent). Ne pas utiliser de mot de passe temporaire pour ces tests locaux. Utiliser des mots de passe de test non publiés.
-
-Dans Clients > Create client, créer `ecom-ui` de type OpenID Connect :
+### Client Angular `ecom-ui`
 
 | Paramètre | Valeur |
 |---|---|
-| Client ID | ecom-ui |
-| Client authentication | Off (client public) |
-| Standard flow | On |
-| Direct access grants | Off |
-| Implicit flow | Off |
-| Require PKCE | On, S256 |
-| Root URL / Home URL | http://localhost:4200/ |
-| Valid redirect URIs | http://localhost:4200/* |
-| Valid post logout redirect URIs | http://localhost:4200/* |
-| Web origins | http://localhost:4200 |
+| Client authentication | OFF (public) |
+| Standard flow | ON |
+| Direct access grants / Implicit flow | OFF |
+| PKCE | S256 |
+| Root URL / Home URL | `http://localhost:4200/` |
+| Redirect et post-logout redirect URIs | `http://localhost:4200/*` |
+| Web origins | `http://localhost:4200` |
+| Issuer | `http://127.0.0.1:8080/realms/enset-realm` |
 
-Le client `ecom-ui` a été créé dans la realm de travail `enset-realm`, à côté de `app-test`. La lecture de sa configuration par l’API d’administration a confirmé le client public, le Standard Flow, PKCE S256, les URL et le mapper d’audience. Le modèle `ecom-postman` reste disponible pour les essais facultatifs par mot de passe.
+![Configuration du client](screenshots/local-01-ecom-ui.png)
 
-### Ajouter l'audience des API
+### Audience des API
 
-Les backends exigent la présence de `ecom-api` dans le claim `aud`. Pour ce TP, les deux services partagent cette audience logique.
+Dans **Clients → ecom-ui → Client scopes → ecom-ui-dedicated → Mappers**, créer un mapper de type Audience nommé `ecom-api-audience`. Définir Included Custom Audience sur `ecom-api`, activer Add to access token et désactiver Add to ID token.
 
-1. Ouvrir Clients > ecom-ui > Client scopes > ecom-ui-dedicated.
-2. Dans Mappers, choisir Add mapper > By configuration > Audience.
-3. Name : `ecom-api-audience`. Included Custom Audience : `ecom-api`.
-4. Add to access token : On. Add to ID token : Off. Enregistrer.
-5. Déconnecter puis reconnecter l'utilisateur afin d'obtenir un nouveau JWT. Le claim `iss` doit être exactement `http://127.0.0.1:8080/realms/enset-realm` et `aud` doit inclure `ecom-api`.
+![Mapper d'audience](screenshots/local-02-audience.png)
 
-Pour les tests Postman de la partie 2, créer de préférence un autre client local `ecom-postman` : public, Direct access grants activé seulement pour le TP, Standard flow désactivé, même mapper d'audience et rôles realm disponibles. Ne pas utiliser le password grant dans Angular. Une autre possibilité est de tester avec les tokens du client `ecom-ui` issus du flux Authorization Code + PKCE. Le token de la partie 1 sans cette audience doit être rejeté par les API.
+### Modèles de configuration
 
-### Importer les clients avec kcadm.sh
+Les fichiers [ecom-ui.json](config/ecom-ui.json) et [ecom-postman.json](config/ecom-postman.json) contiennent les paramètres publics nécessaires. Le second client est réservé aux tests locaux par Password Grant.
 
-Les [modèles ecom-ui](config/ecom-ui.json) et [ecom-postman](config/ecom-postman.json) contiennent les paramètres publics et le mapper. Ils s’ajoutent à une realm existante. Depuis la racine du dépôt, avec Keycloak démarré, authentifie-toi dans ton terminal. La commande demande le mot de passe de manière interactive.
+Depuis la racine du dépôt :
 
 ```bash
 KC="$HOME/Downloads/keycloak-26.8.2/bin/kcadm.sh"
@@ -86,49 +83,29 @@ KC="$HOME/Downloads/keycloak-26.8.2/bin/kcadm.sh"
 "$KC" get clients -r enset-realm -q clientId=ecom-postman --fields clientId
 ```
 
-Pour chaque résultat vide, crée le client correspondant. Si un client existe, compare ses paramètres dans la console. Le client Postman est facultatif et réservé au test local par mot de passe.
+Créer uniquement les clients absents, après vérification de la configuration locale :
 
 ```bash
 "$KC" create clients -r enset-realm -f part2-microservices/config/ecom-ui.json
 "$KC" create clients -r enset-realm -f part2-microservices/config/ecom-postman.json
 ```
 
-## 2. Lancer les microservices
+## 3. Démarrage
 
-À partir de la racine de ton dépôt, ouvrir un terminal par processus. Le code cible Java 21 ; utiliser un JDK compatible (Java 21 recommandé si des difficultés Maven apparaissent). Vérifier `java -version` et `mvn -version`.
+Le superviseur `node scripts/local.mjs start` regroupe les processus dans un terminal après `npm ci` dans le frontend. L’arrêt s’effectue avec `Ctrl+C` ou `node scripts/local.mjs stop` depuis un autre terminal. Le superviseur laisse un Keycloak démarré séparément en fonctionnement. Si `KEYCLOAK_HOME` désigne l’installation de Keycloak et que le port 8080 est libre, il démarre et arrête aussi ce serveur. Ce script utilise les groupes de processus et les sockets Unix sous macOS ou Linux.
 
-Terminal 1 (Inventory) :
+Avec Keycloak actif, lancer les services dans des terminaux distincts depuis la racine du dépôt :
 
 ```bash
-cd part2-microservices/backend/inventory-service
-mvn clean test
-mvn spring-boot:run
+mvn -f part2-microservices/backend/inventory-service/pom.xml spring-boot:run
 ```
 
-Terminal 2 (Order), depuis la racine du dépôt :
-
 ```bash
-cd part2-microservices/backend/order-service
-mvn clean test
-mvn spring-boot:run
+mvn -f part2-microservices/backend/order-service/pom.xml spring-boot:run
 ```
 
-Ports : Inventory 8087, Order 8088. Garder les terminaux ouverts. Les tests unitaires inclus vérifient la conversion des rôles sans avoir besoin d'un Keycloak actif. Ils ne remplacent pas les tests HTTP suivants.
-
-## 3. Lancer Angular
-
-Angular 19 exige une version Node compatible, par exemple Node 22. Si nvm est déjà installé :
-
 ```bash
-nvm install 22
-nvm use 22
-```
-
-Sinon sur macOS avec Homebrew : `brew install node@22`, puis `export PATH="$(brew --prefix node@22)/bin:$PATH"`.
-
-Depuis la racine du dépôt, dans un troisième terminal :
-
-```bash
+# Utiliser Node 22 (nvm use 22 si nvm est installé)
 node -v
 cd part2-microservices/frontend/ecom-app
 npm ci
@@ -136,39 +113,44 @@ npm run build
 npm start
 ```
 
-Le fichier `package-lock.json` fixe les versions installées par `npm ci`. Aucun Angular CLI global n'est requis. Ouvrir http://localhost:4200/ (utiliser exactement localhost pour respecter l'origine CORS et les redirections).
+Ouvrir http://localhost:4200/ exactement (origine CORS et redirection OIDC). Aucun Angular CLI global n'est requis.
 
-## 4. Résultats vérifiés et recette Keycloak
+## 4. Mécanismes de sécurité
 
-| Vérification | Résultat observé |
+```mermaid
+sequenceDiagram
+    participant A as Angular
+    participant K as Keycloak
+    participant O as Order
+    participant I as Inventory
+    A->>K: Authorization Code + PKCE S256
+    K-->>A: Code d’autorisation
+    A->>K: Échange du code avec code_verifier
+    K-->>A: Jetons OIDC
+    A->>O: GET /api/orders/O01 + Bearer JWT
+    O->>O: Validation JWT et rôle USER
+    O->>I: GET /api/products/P01 + Bearer JWT
+    I->>I: Validation JWT et rôle USER
+    I-->>O: Informations produit
+    O-->>A: Détail enrichi
+```
+
+| Élément | Rôle |
 |---|---|
-| Maven, Inventory Service | Compilation Java cible 21 et 2 tests réussis |
-| Maven, Order Service | Compilation Java cible 21 et 2 tests réussis |
-| Angular sous Node 22.23.5 | `npm install` et `npm run build` réussis, Angular 19.1.8 et TypeScript 5.7.3 |
-| Vérification sur les ports du TP | Angular 4200 répond 200, Inventory 8087 et Order 8088 répondent 401 sans jeton |
-| Keycloak installé sur le port 8080 | Discovery OIDC 200, issuer conforme et version 26.8.2 vérifiée au démarrage |
-| Configuration réelle de `ecom-ui` | PKCE S256, Standard Flow, redirections, origine et mapper `ecom-api` vérifiés via l’API d’administration |
-| JWT expiré, mauvaise audience, mauvais issuer, signature invalide, JWT malformé | 401 sur les deux services |
-| OPTIONS depuis `http://localhost:4200` | 200 sur les deux services, origine autorisée renvoyée |
-| OPTIONS depuis `http://localhost:4300` | 403 sur les deux services |
-| Appel OpenFeign pour O01 | Les deux profils reçoivent le produit « Écran » et un total de 2 900 MAD |
-| Playwright dans Chromium visible, realm locale | Connexion PKCE S256, accès par rôle, pages Angular, détail OpenFeign et déconnexion vérifiés pour les deux comptes existants |
-| JWT de la realm locale | `iss` et rôles conformes, `ecom-api` présent dans l’Access Token et absent de l’ID Token. Signature altérée rejetée avec 401 sur les deux API |
-| Renouvellement dans Angular, instance isolée | Requête `refresh_token` observée avec HTTP 200 avant le chargement de O01 |
-| Mauvaise audience, instance isolée | 401 sur les deux services avec un JWT Keycloak émis sans audience `ecom-api` |
+| `SecurityConfig` | Chaîne de sécurité stateless, CORS, Resource Server, autorisation par méthode |
+| `RealmRoleConverter` | Conversion de `realm_access.roles` en autorités Spring |
+| `ProductController`, `ProductRepository`, `InventorySeed` | Catalogue et données de démonstration |
+| `OrderController`, `OrderRepository`, `OrderSeed` | Gestion des commandes et assemblage des détails |
+| `InventoryClient`, `InventoryFeignConfig` | Appel interservices et propagation du JWT |
+| `main.ts`, `auth.ts`, `app.ts` | Initialisation OIDC, renouvellement, routes et affichage |
 
-Le test d’intégration démarre les deux JAR sur des ports locaux éphémères et génère une clé RSA de test en mémoire. Il sert sa clé publique à Spring via JWKS. Les requêtes passent par les filtres de sécurité, les contrôles de rôles, les bases H2 et le client OpenFeign utilisés par l’application.
+Les deux API vérifient signature, expiration, issuer et audience `ecom-api`. Angular est un client public : aucun secret n'est embarqué. Les gardes Angular orientent la navigation. L’autorisation des requêtes relève de Spring Security.
 
-Les statuts ci-dessous ont été reproduits sur les ports 8087 et 8088 avec les Access Tokens obtenus par Authorization Code + PKCE lors de la connexion des comptes existants à la realm de travail.
+## 5. Tests et validation
 
-| Requête HTTP | Sans jeton | `user2` (USER) | `user1` (USER et ADMIN) |
-|---|---|---|---|
-| GET /api/products | 401 | 403 | 200 |
-| GET /api/products/P01 | — | 200 | 200 |
-| GET /api/orders | 401 | 200 | 200 |
-| GET /api/orders/O01 | — | 200 | 200 |
+### Reproduire les tests
 
-Rejouer depuis la racine du dépôt avec Java 21 ou le Java 25 vérifié, Maven et Node 22.
+Depuis la racine du dépôt :
 
 ```bash
 mvn -f part2-microservices/backend/inventory-service/pom.xml clean package
@@ -176,75 +158,86 @@ mvn -f part2-microservices/backend/order-service/pom.xml clean package
 node part2-microservices/tests/api-integration.mjs
 ```
 
-Pour la recette avec les utilisateurs de la realm, importe la [collection Postman](postman/activite-5.postman_collection.json). Renseigne le mot de passe dans le coffre Postman sous `ecom-password` et choisis `username` dans les variables de collection. Après l’authentification, place les valeurs retournées dans le coffre sous `ecom-access-token` et `ecom-refresh-token`. Rejoue le dossier de chaque profil et le renouvellement. Pour l’audience incorrecte, utilise le jeton d’un client de test dépourvu du mapper, par exemple `app-test` si le jeton contient seulement `account`. Pour l’expiration, attends le dépassement de `exp` et de la tolérance d’horloge de Spring Security (60 secondes par défaut).
+Le script d’intégration utilise une clé RSA de test et des ports éphémères pour exercer les API et OpenFeign. Il couvre aussi le rôle ADMIN sans USER, l’absence de rôles de realm malgré des rôles de client, les audiences multiples, l’absence d’audience, la date de validité future et les ressources inconnues. La [pipeline CI](../.github/workflows/ci.yml) exécute ces contrôles et le build Angular sous Node.js 22. Pour tester avec la realm réelle, importer la [collection Postman v2.1](postman/activite-5.postman_collection.json). Utiliser le coffre Postman (`ecom-password`, `ecom-access-token`, `ecom-refresh-token`) et le client `ecom-postman` configuré localement.
 
-Dans Angular, connecte `user1` et vérifie Produits, Clients, Commandes et le détail de O01. Après déconnexion, connecte `user2` et ouvre directement `/products` pour vérifier la page Accès refusé. Clients et Commandes doivent rester accessibles. Dans l’onglet Réseau, vérifie le flux code avec `code_challenge_method=S256`, puis déclenche un appel API à moins de 30 secondes de l’expiration pour constater la requête de renouvellement. Garde les valeurs des jetons et des codes hors des captures.
+### Résultats de la recette du 3 décembre 2026
 
-### Diagnostic rapide
+| API | Sans jeton | USER (`user2`) | USER + ADMIN (`user1`) |
+|---|---:|---:|---:|
+| GET `/api/products` | 401 | 403 | 200 |
+| GET `/api/products/P01` | — | 200 | 200 |
+| GET `/api/orders` | 401 | 200 | 200 |
+| GET `/api/orders/O01` | — | 200 | 200 |
 
-- 401 : vérifier signature, expiration, issuer (127.0.0.1 et non localhost) et audience `ecom-api`.
-- 403 : vérifier le rôle dans `realm_access.roles`, puis demander un nouveau token.
-- CORS : Angular doit être ouvert sur http://localhost:4200 et les API sur 127.0.0.1 ; vérifier `lab.frontend-origin`.
-- Erreur sur le détail d’une commande. Vérifier qu’Inventory est démarré et accepte le JWT propagé.
-- Formulaire « Mettre à jour le compte » à la première connexion. Renseigner le prénom, le nom et l’adresse de test demandés par la politique de profil de Keycloak.
-- Échec de compilation : conserver le message complet Maven/npm avant de modifier les dépendances.
-
-## 5. Captures d’exécution
-
-### Realm de travail
-
-Captures Playwright dans Chromium visible avec Keycloak 26.8.2 et les comptes existants.
-
-| Capture | Observation |
+| Contrôle | Résultat documenté |
 |---|---|
-| [![01 · Client ecom-ui](screenshots/local-01-ecom-ui.png)](screenshots/local-01-ecom-ui.png) | Client public, Standard Flow actif, flux direct et implicite désactivés |
-| [![02 · Mapper d’audience](screenshots/local-02-audience.png)](screenshots/local-02-audience.png) | Audience `ecom-api` ajoutée à l’Access Token uniquement |
-| [![03 · Connexion Keycloak](screenshots/local-03-connexion.png)](screenshots/local-03-connexion.png) | Formulaire de la realm de travail |
-| [![04 · Catalogue](screenshots/local-04-catalogue.png)](screenshots/local-04-catalogue.png) | Produits accessibles au compte `user1` |
-| [![05 · Clients](screenshots/local-05-clients.png)](screenshots/local-05-clients.png) | Route de démonstration protégée |
-| [![06 · Commandes](screenshots/local-06-commandes.png)](screenshots/local-06-commandes.png) | La liste contient notamment O01 |
-| [![07 · Détail OpenFeign](screenshots/local-07-detail-openfeign.png)](screenshots/local-07-detail-openfeign.png) | « Écran » provient d’Inventory, total 2 900 MAD |
-| [![08 · Déconnexion](screenshots/local-08-deconnexion.png)](screenshots/local-08-deconnexion.png) | Retour à l’accueil avec le bouton Connexion |
-| [![09 · Accès refusé](screenshots/local-09-user2-acces-refuse.png)](screenshots/local-09-user2-acces-refuse.png) | Le rôle USER seul ne donne pas accès à la route Produits |
-| [![10 · Détail pour user2](screenshots/local-10-user2-detail.png)](screenshots/local-10-user2-detail.png) | Le compte USER conserve l’accès à O01 et au nom du produit |
+| Maven | 2 tests réussis par service |
+| Angular | Build réussi sous Node 22 |
+| JWT invalide, expiré, mauvais issuer ou audience | 401 lors des tests automatisés |
+| CORS | Origine Angular autorisée ; origine 4300 refusée |
+| Keycloak local | Connexion PKCE S256, rôles, audience et logout confirmés |
+| JWT Keycloak local à signature altérée | 401 sur les deux API |
+| OpenFeign | O01 affiche « Écran » ; total de 2 900 MAD |
+| Renouvellement et mauvaise audience Keycloak | Vérifiés sur l'instance isolée |
 
-### Première recette sur l’instance jetable
+Les essais navigateur ont utilisé Chromium et Playwright, d'abord sur une instance isolée, puis sur la realm locale et ses comptes existants. Les valeurs marquées `—` ne sont pas rapportées pour cette matrice.
 
-Les comptes de ces captures étaient fictifs. [Connexion](screenshots/08-angular-login.png) · [Catalogue](screenshots/09-angular-products.png) · [Clients](screenshots/09b-angular-customers.png) · [Commandes](screenshots/10-angular-orders.png) · [Détail](screenshots/11-angular-order-details.png) · [Accès refusé](screenshots/12-angular-user-restrictions.png) · [Déconnexion](screenshots/13-angular-logout.png).
+## 6. Galerie d'exécution
 
-Les réponses HTTP de la recette ont été mesurées directement sur les deux API. La collection Postman reste disponible pour les rejouer. Les captures des terminaux de démarrage et de Postman peuvent compléter le dossier.
+### Authentification
 
-## 6. Présenter l’architecture
+![Connexion Keycloak](screenshots/local-03-connexion.png)
 
-1. **OpenID Connect** ajoute l’identité à OAuth 2.0. Keycloak authentifie la personne et fournit un ID Token à Angular. **OAuth 2.0** fournit l’Access Token que l’application présente aux API.
-2. **Authorization Code + PKCE S256** lie le code de connexion au navigateur qui l’a demandé. Angular envoie une empreinte SHA-256 d’une valeur aléatoire, puis présente la valeur d’origine lors de l’échange du code. Le client public Angular fonctionne sans secret embarqué.
-3. **JWT** transporte les claims signés. Les Resource Servers obtiennent les clés publiques par JWKS et valident la signature, l’expiration, l’émetteur et l’audience. Le Refresh Token sert au renouvellement auprès de Keycloak.
-4. **RBAC** associe `USER` et `ADMIN` aux opérations métier. Le garde et la navigation d’Angular reflètent ces règles. Spring Security les applique sur chaque requête API.
-5. **OpenFeign** transmet l’Access Token courant à Inventory, qui applique ses propres contrôles et fournit le nom du produit à Order. Le prix unitaire vient de la ligne de commande conservée dans H2.
+*Connexion à la realm de travail.*
 
-| Classe ou fichier | Rôle |
+### Parcours ADMIN + USER
+
+| Catalogue | Clients |
 |---|---|
-| `SecurityConfig` (dans chaque service) | Chaîne de sécurité sans session HTTP, CORS pour l’origine Angular et activation de `@PreAuthorize` |
-| `RealmRoleConverter` (dans chaque service) | Convertit les rôles de `realm_access.roles` en autorités Spring |
-| `ProductController`, `ProductRepository`, `InventorySeed` | Exposent et chargent les produits de démonstration |
-| `OrderController`, `OrderRepository`, `OrderSeed` | Exposent les commandes H2 et assemblent les DTO de détail |
-| `InventoryClient`, `InventoryFeignConfig` | Déclarent l’appel produit et ajoutent le JWT courant à cet appel |
-| `main.ts`, `auth.ts`, `app.ts` | Initialisent Keycloak avant le routeur, gardent les routes, renouvellent le JWT et affichent les pages |
+| ![Produits](screenshots/local-04-catalogue.png) | ![Clients](screenshots/local-05-clients.png) |
 
-L’audit npm du 3 décembre 2026 signale 54 entrées, dont 17 de sévérité haute et 3 critiques dans l’outillage de build. Le registre propose une montée de version majeure pour les paquets Angular concernés. La version Angular 19.1 demandée reste celle de ce TP local.
+![Commandes](screenshots/local-06-commandes.png)
 
-La page Clients sert de démonstration de navigation réservée à `USER`. Les commandes de démonstration sont partagées entre comptes disposant de ce rôle. L’environnement du TP utilise HTTP sur la boucle locale.
+*Liste des commandes accessibles au profil USER.*
 
-## 7. Conformité à l’énoncé
+![Détail enrichi](screenshots/local-07-detail-openfeign.png)
 
-| Exigence | État |
+*Le nom du produit est obtenu auprès d'Inventory par OpenFeign ; le prix est issu de la ligne de commande.*
+
+### Parcours USER et fin de session
+
+![Accès interdit](screenshots/local-09-user2-acces-refuse.png)
+
+*Le catalogue est réservé au rôle ADMIN.*
+
+![Détail utilisateur](screenshots/local-10-user2-detail.png)
+
+*Le profil USER conserve l'accès au détail de commande.*
+
+![Déconnexion](screenshots/local-08-deconnexion.png)
+
+*Retour à l'accueil après déconnexion.*
+
+<details>
+<summary>Captures complémentaires — recette sur instance isolée</summary>
+
+[Connexion](screenshots/08-angular-login.png) · [Catalogue](screenshots/09-angular-products.png) · [Clients](screenshots/09b-angular-customers.png) · [Commandes](screenshots/10-angular-orders.png) · [Détail](screenshots/11-angular-order-details.png) · [Accès refusé](screenshots/12-angular-user-restrictions.png) · [Déconnexion](screenshots/13-angular-logout.png).
+
+</details>
+
+## 7. Diagnostic et limites
+
+| Symptôme | Contrôle recommandé |
 |---|---|
-| Télécharger et démarrer Keycloak 19 | Partie 1 réalisée avec **Keycloak 26.8.2**, écart de version |
-| Créer l’administrateur, la realm et le client | Étapes documentées avec captures dans la partie 1 |
-| Créer les utilisateurs et rôles, puis affecter les rôles | Captures pour `user1` et les rôles dans la partie 1. Les vrais JWT de la recette locale ont confirmé `USER` et `ADMIN` pour `user1`, et `USER` sans `ADMIN` pour `user2` |
-| Password Grant dans Postman | Succès capturé dans la partie 1 |
-| Analyser Access Token et Refresh Token | Capture pour l’Access Token et illustration pour le Refresh Token |
-| Renouveler le jeton, tester Client ID et Client Secret, ajuster les paramètres | Étapes déclarées réalisées dans la partie 1, illustrées. Les résultats d’exécution correspondants restent à étayer |
-| Sécuriser Spring Boot et Angular avec Keycloak | Builds, tests HTTP et recette Chromium réussis avec les comptes existants de la realm de travail |
+| 401 | JWT, signature, expiration, issuer et audience |
+| 403 | Rôles de realm et renouvellement du jeton |
+| CORS | Origine exacte `http://localhost:4200` et `lab.frontend-origin` |
+| Détail indisponible | État d'Inventory et propagation du JWT |
 
-Voir le [compte rendu de la partie 1](../part1-keycloak/README.md).
+Le TP est local (HTTP, H2 en mémoire, commandes partagées entre profils USER, page Clients de démonstration). Il ne constitue pas une architecture de production. L’audit npm recense 54 entrées, dont 17 de sévérité haute et 3 critiques. Les entrées critiques concernent `piscina`, `tar` et `websocket-driver` dans la chaîne d’outillage. Les remédiations proposées par npm pour ces entrées impliquent une montée majeure d’Angular CLI ou du constructeur. La simulation `npm audit fix --dry-run --json` conserve les 54 entrées et signale des conflits de dépendances homologues. Le verrou reste inchangé. Un correctif dans les plages existantes doit réduire le nombre d’alertes et passer le build sous Node 22 avant adoption. Les mises à jour majeures doivent faire l’objet d’une migration séparée. Keycloak 26.8.2 remplace la version 19 demandée. La correspondance exacte aux vidéos n'a pas été vérifiée intégralement ; la [partie 1](../part1-keycloak/README.md#8-synthèse-de-validation) précise les preuves encore manquantes.
+
+## Références
+
+- Cours de Mohamed Youssfi : [Partie 2a](https://www.youtube.com/watch?v=33B_nQgQaSs) · [Partie 2b](https://www.youtube.com/watch?v=YQRYMKbfJTA)
+- [Projet de référence consulté](https://github.com/Hafssa-MI/S-curit-des-syst-mes-distribu-s---Oauth2-OIDC-Keycloak) : comparaison des fonctionnalités et de l'architecture.
+- [Compatibilité Angular](https://angular.dev/reference/versions) · [Spring Cloud](https://spring.io/projects/spring-cloud/) · [Keycloak](https://www.keycloak.org/documentation)
