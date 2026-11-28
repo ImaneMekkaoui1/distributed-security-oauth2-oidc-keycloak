@@ -1,136 +1,213 @@
-# Partie 1 — Keycloak, OAuth 2.0 et OpenID Connect
+# Partie 1 — Gestion des identités avec Keycloak
 
-Activité 5 — Sécurité des systèmes distribués | Master SDIA, ENSET Mohammedia.
+![Keycloak](https://img.shields.io/badge/Keycloak-26.8.2-4D4D4D) ![OAuth](https://img.shields.io/badge/OAuth-2.0-2563EB) ![OIDC](https://img.shields.io/badge/OpenID%20Connect-OIDC-2563EB) ![Postman](https://img.shields.io/badge/Postman-API%20Testing-FF6C37)
 
-## Objectif et environnement
+[Retour au projet](../README.md) · [Partie 2 — Microservices sécurisés](../part2-microservices/README.md)
 
-Configurer Keycloak et valider les mécanismes d'authentification et d'autorisation avec Postman avant de sécuriser une architecture Spring Boot / Angular.
+## Objectifs
 
-- Keycloak 26.8.2, Java 25, macOS ; version 19 demandée dans l'énoncé, version 26.8.2 utilisée pour ce TP. L'acceptation de cette différence par l'enseignant reste à confirmer.
-- Realm : `enset-realm` ; client OpenID Connect : `app-test` ; utilisateur de test : `user1` ; rôles : `USER`, `ADMIN`.
-- URL locale : `http://127.0.0.1:8080`.
+Mettre en place un serveur d'identité centralisé, administrer les utilisateurs et leurs habilitations, puis étudier l'émission et le renouvellement des jetons OAuth 2.0 au moyen de Postman. Cette configuration constitue le socle de la seconde partie.
 
-**Traçabilité :** les images du dossier `screenshots/` sont des captures réelles fournies dans le document Word ou la conversation, avec occultation des données sensibles. Le dossier `illustrations/` contient des synthèses de données fournies ou des schémas pédagogiques explicitement identifiés, et non des captures d'exécution. Les derniers tests sont déclarés réalisés ; leurs résultats exacts ne sont pas visibles dans le document Word.
+## 1. Environnement
 
-## 1. Télécharger et démarrer Keycloak
+| Composant | Configuration |
+|---|---|
+| Serveur d'identité | Keycloak 26.8.2 |
+| Runtime | Java 25 · macOS |
+| Realm | `enset-realm` |
+| Client initial | `app-test` (OpenID Connect) |
+| Rôles de realm | `USER`, `ADMIN` |
+| Utilisateur du test initial | `user1` |
+| Serveur local | `http://127.0.0.1:8080` |
 
-Après téléchargement et décompression de Keycloak 26.8.2 :
+L'environnement utilise Keycloak 26.8.2 ; l'énoncé prescrit la version 19. Les étapes peuvent donc différer dans l'interface.
 
 ```bash
 cd ~/Downloads/keycloak-26.8.2
 bin/kc.sh start-dev --http-host=127.0.0.1
 ```
 
-Le journal fourni confirme le démarrage sur le port 8080. Ce mode est réservé au développement local.
+Le mode développement est réservé à un usage local. L'interface d'administration est disponible à l'adresse http://127.0.0.1:8080/admin/.
 
-![Synthèse du journal de démarrage](illustrations/00-keycloak-startup.svg)
+![Synthèse du démarrage](illustrations/00-keycloak-startup.svg)
 
-## 2. Créer le compte administrateur
+*Figure 1 — Illustration pédagogique du démarrage, issue du journal synthétisé.*
 
-Accéder à `http://127.0.0.1:8080`, créer un compte administrateur, puis se connecter à la console via `/admin/`.
+## 2. Configuration des identités
 
-![Création du compte administrateur](screenshots/01-admin-creation.png)
+### Administration et isolation du domaine
 
-![Connexion administrateur](screenshots/02-admin-login.png)
+Le compte administrateur permet de gérer les ressources de Keycloak. La realm `enset-realm` constitue un domaine d'identité distinct de la realm d'administration `master`.
 
-## 3. Créer la Realm
+| Création de l'administrateur | Connexion à la console |
+|---|---|
+| ![Création du compte](screenshots/01-admin-creation.png) | ![Console de connexion](screenshots/02-admin-login.png) |
 
-Dans Manage realms, créer `enset-realm` et l'activer. Une realm isole les utilisateurs, les clients et les rôles.
+![Création de la realm](screenshots/03-realm-creation.png)
 
-![Création de la Realm](screenshots/03-realm-creation.png)
+*Figure 2 — Initialisation du domaine applicatif.*
 
-## 4. Créer le client
+### Client OpenID Connect
 
-Dans Clients, créer un client OpenID Connect avec le Client ID `app-test`. Pour le premier test Password Grant, utiliser un client public (`Client authentication: OFF`) avec `Direct access grants` activé. Le flux direct par mot de passe est utilisé pour l'exercice uniquement ; en production privilégier Authorization Code avec PKCE.
+Dans **Clients → Create client**, créer `app-test`. Pour le test initial par mot de passe, configurer un client public avec `Client authentication` désactivé et `Direct access grants` activé.
 
-![Création du client](screenshots/04-client-creation.png)
+![Client OIDC](screenshots/04-client-creation.png)
 
-## 5. Créer les rôles et l'utilisateur
+*Figure 3 — Enregistrement du client applicatif.*
 
-Créer les rôles de realm `USER` et `ADMIN`. Créer `user1`, définir un mot de passe local non temporaire et affecter les deux rôles via Role mapping.
+### Utilisateurs et rôles
 
-![Rôles de Realm](screenshots/05-realm-roles.png)
+Les habilitations sont définies au niveau de la realm, puis affectées aux comptes via **Users → Role mapping**.
 
-![Création de user1](screenshots/06-user-creation.png)
+| Compte | Rôles applicatifs |
+|---|---|
+| `user1` | `USER`, `ADMIN` |
+| `user2` | `USER` (profil confirmé lors de la partie 2) |
 
-![Affectation des rôles](screenshots/07-role-mapping.png)
+![Rôles de realm](screenshots/05-realm-roles.png)
 
-## 6. Authentification avec Postman
+| Création du compte de test | Affectation des habilitations |
+|---|---|
+| ![Utilisateur](screenshots/06-user-creation.png) | ![Role mapping](screenshots/07-role-mapping.png) |
 
-Endpoint commun aux tests :
+## 3. Authentification OAuth 2.0 avec Postman
+
+```mermaid
+sequenceDiagram
+    participant P as Postman
+    participant K as Keycloak
+    P->>K: POST /token (password grant)
+    K->>K: Validation du client et des identifiants
+    K-->>P: Access Token + Refresh Token
+    P->>K: POST /token (refresh_token)
+    K-->>P: Nouveau jeton d'accès
+```
+
+**Endpoint commun**
 
 ```http
 POST http://127.0.0.1:8080/realms/enset-realm/protocol/openid-connect/token
 Content-Type: application/x-www-form-urlencoded
 ```
 
+### Collection et modèles reproductibles
+
+Importer la [collection Postman v2.1](postman/oauth2-keycloak.postman_collection.json). Le coffre Postman fournit `part1-password`, `part1-refresh-token` et `part1-client-secret`. Après le Password Grant, placer le jeton de renouvellement dans le coffre pour exécuter le second test. En cas de rotation, remplacer la valeur par le nouveau jeton. Les scripts vérifient la réponse sans écrire les jetons dans les variables de collection.
+
+Les modèles [realm](config/enset-realm-realm.json), [client public](config/app-test.json) et [client de service](config/app-service.json) servent à créer des ressources absentes. Les utilisateurs et leurs mots de passe sont configurés localement. Keycloak génère le secret du client de service.
+
+```bash
+KC="$HOME/Downloads/keycloak-26.8.2/bin/kcadm.sh"
+"$KC" config credentials --server http://127.0.0.1:8080 --realm master --user TON_ADMIN
+# Seulement si la realm est absente
+"$KC" create realms -f part1-keycloak/config/enset-realm-realm.json
+# Seulement pour les clients absents
+"$KC" create clients -r enset-realm -f part1-keycloak/config/app-test.json
+"$KC" create clients -r enset-realm -f part1-keycloak/config/app-service.json
+```
+
+### Password Grant
+
 | Paramètre | Valeur |
 |---|---|
-| grant_type | password |
-| client_id | app-test |
-| username | user1 |
-| password | Mot de passe local (non publié) |
+| `grant_type` | `password` |
+| `client_id` | `app-test` |
+| `username` | `user1` |
+| `password` | Valeur locale, non publiée |
 
-Le premier essai a retourné `400 Bad Request` / `unauthorized_client` car Direct access grants n'était pas activé. La configuration ci-dessous montre l'état avant correction. Après activation de cette option et sauvegarde, le test a retourné `200 OK`.
+Le premier essai a échoué car les accès directs étaient désactivés. L'activation de **Direct access grants** a permis d'obtenir une réponse HTTP 200.
 
-![Erreur initiale Postman](screenshots/08-postman-error.png)
+<details>
+<summary>Diagnostic de l'erreur initiale</summary>
 
-![Configuration avant correction](screenshots/09-client-settings-before.png)
+![Erreur unauthorized_client](screenshots/08-postman-error.png)
+
+![État initial du client](screenshots/09-client-settings-before.png)
+
+</details>
 
 ![Authentification réussie](screenshots/10-password-authentication.png)
 
-![Réponse JSON expurgée](illustrations/12-token-response.svg)
+*Figure 4 — Réponse HTTP 200 après correction de la configuration.*
 
-## 7. Analyser les deux JWT
+![Structure de la réponse](illustrations/12-token-response.svg)
 
-Un JWT comporte un en-tête, un payload et une signature. Le décodage permet d'inspecter les claims mais ne garantit pas l'authenticité du token.
+*Figure 5 — Représentation expurgée de la réponse OAuth 2.0.*
 
-| Champ | Access Token | Refresh Token |
+Le flux par mot de passe est étudié uniquement pour satisfaire l'exercice historique. L'application Angular utilise Authorization Code avec PKCE, et non ce flux.
+
+## 4. Analyse des JWT
+
+Un JWT compact comprend trois segments : header, payload et signature. Décoder son contenu permet de lire les claims ; vérifier la signature, l'émetteur, l'audience et les échéances est nécessaire avant de l'accepter.
+
+| Propriété observée | Access Token | Refresh Token |
 |---|---|---|
-| Algorithme indiqué | RS256 | HS512 |
-| Type du payload | Bearer | Refresh |
-| Client (azp) | app-test | app-test |
-| Durée observée (exp - iat) | 300 s | 1800 s |
-| Usage | Appel de ressources protégées | Obtention d'un nouvel Access Token |
+| Algorithme (`alg`) | RS256 | HS512 |
+| Type (`typ`, payload) | Bearer | Refresh |
+| Client (`azp`) | `app-test` | `app-test` |
+| Durée initiale (`exp - iat`) | 300 s | 1 800 s |
+| Destination | Ressources protégées | Serveur d'autorisation |
 
-Dans l'Access Token, `realm_access.roles` contient notamment `ADMIN` et `USER`. Le claim `iss` désigne la realm ; `aud` vaut `account` dans cet Access Token. Le Refresh Token est réservé au serveur d'autorisation, pas aux API métier.
+Le claim `iss` identifie la realm. Dans le jeton d'accès initial, `aud` vaut `account` et `realm_access.roles` inclut `USER` et `ADMIN`. Les valeurs de session et les jetons complets sont volontairement omis.
 
-![Décodage réel de l'Access Token](screenshots/11-access-token-decoded.png)
+![Décodage du jeton d'accès](screenshots/11-access-token-decoded.png)
 
-![Claims du Refresh Token fourni](illustrations/13-refresh-token-claims.svg)
+*Figure 6 — Inspection des claims de l'Access Token.*
 
-## 8. Tester le renouvellement avec Refresh Token
+![Structure du Refresh Token](illustrations/13-refresh-token-claims.svg)
 
-Dans Postman, réutiliser l'endpoint commun et envoyer `grant_type=refresh_token`, `client_id=app-test` et le Refresh Token local. Si l'authentification client est activée, fournir également le Client Secret. Un succès retourne un nouvel Access Token, et selon la configuration un Refresh Token renouvelé.
+*Figure 7 — Synthèse des claims du Refresh Token fourni.*
 
-![Schéma du test Refresh Token](illustrations/14-refresh-grant.svg)
+## 5. Renouvellement du jeton d'accès
 
-Test déclaré réalisé ; capture du résultat non fournie.
+Sur le même endpoint, utiliser les paramètres suivants :
 
-## 9. Tester Client ID et Client Secret
+| Paramètre | Valeur |
+|---|---|
+| `grant_type` | `refresh_token` |
+| `client_id` | `app-test` |
+| `refresh_token` | Jeton de renouvellement valide, conservé localement |
+| `client_secret` | Uniquement si le client est confidentiel |
 
-Pour le flux `client_credentials`, activer Client authentication et Service account roles sur un client confidentiel. Récupérer le secret dans Credentials sans le publier. Envoyer `grant_type=client_credentials`, `client_id=app-test` et `client_secret` dans Postman. Le token obtenu représente le compte de service et non `user1`. Si l'on teste plutôt le Password Grant avec un client confidentiel, conserver `grant_type=password` et ajouter le secret aux paramètres du test précédent.
+Une réponse réussie fournit un nouvel Access Token et, suivant la configuration, un Refresh Token renouvelé. Le jeton de renouvellement ne doit jamais être présenté aux API métier.
 
-![Schéma du test client](illustrations/15-client-credentials.svg)
+![Flux de renouvellement](illustrations/14-refresh-grant.svg)
 
-Test avec Client ID et Client Secret déclaré réalisé ; flux exact et capture du résultat non fournis.
+*Figure 8 — Schéma du renouvellement OAuth 2.0.*
 
-## 10. Modifier les paramètres des tokens
+## 6. Authentification du client
 
-Dans Realm settings > Tokens, ajuster Access Token Lifespan. Pour la validité des sessions et des Refresh Tokens, vérifier aussi les paramètres de session (notamment SSO Session Idle et SSO Session Max, ainsi que les éventuelles limites propres au client). Relancer le test et comparer `expires_in` et `refresh_expires_in`.
+Pour étudier `client_credentials`, utiliser le client confidentiel `app-service` avec **Client authentication** et **Service accounts roles** activés. Les paramètres sont `grant_type=client_credentials`, `client_id` et `client_secret`. Le jeton représente le compte de service, non un utilisateur humain.
 
-![Paramètres de durée](illustrations/16-token-settings.svg)
+À distinguer du Password Grant d'un client confidentiel, qui utilise les identifiants de l'utilisateur **et** l'authentification du client.
 
-Les durées observées dans la réponse fournie sont 300 et 1800 secondes. Les nouvelles valeurs après modification n'ont pas été communiquées ; la modification est déclarée réalisée.
+![Flux Client Credentials](illustrations/15-client-credentials.svg)
 
-## Bilan
+*Figure 9 — Principe d'authentification d'un compte de service.*
 
-La première partie a permis de configurer Keycloak, les identités et les rôles, puis de tester les mécanismes OAuth 2.0. Les résultats d'authentification par mot de passe et de décodage JWT sont documentés par des captures réelles. Les autres tests sont déclarés terminés et accompagnés d'illustrations, à compléter par les captures réelles si exigées par l'enseignant.
+## 7. Gestion de la durée de vie des jetons
 
-## Sécurité et reproductibilité
+Dans **Realm settings → Tokens**, modifier `Access Token Lifespan`. Les paramètres `SSO Session Idle` et `SSO Session Max`, ainsi que les limites propres au client, influencent la validité des sessions et du renouvellement. Comparer les champs `expires_in` et `refresh_expires_in` après émission de nouveaux jetons.
 
-Ne jamais publier les mots de passe, les JWT complets, les Client Secrets, les identifiants de session ni la base Keycloak. Révoquer les sessions et renouveler les identifiants exposés. Les exports de realm et de collection Postman ne sont pas inclus : ils doivent être réalisés depuis l'environnement local puis vérifiés avant publication. Le dossier `screenshots/` ne contient que des images expurgées.
+![Paramètres des jetons](illustrations/16-token-settings.svg)
 
-## Vidéo de référence
+*Figure 10 — Paramètres de validité à contrôler.*
 
-- [Keycloak — partie 1](https://www.youtube.com/watch?v=GkdfhMiok3c) (lien de l'énoncé).
+## 8. Synthèse de validation
+
+| Exercice | Élément disponible |
+|---|---|
+| Démarrage | Journal synthétisé |
+| Administration, realm, client, rôles et utilisateur | Captures d'exécution |
+| Password Grant | Capture HTTP 200 |
+| Analyse Access Token | Capture de décodage |
+| Analyse Refresh Token | Synthèse des claims communiqués |
+| Refresh Grant | Manipulation déclarée réalisée ; schéma |
+| Client ID / Client Secret | Manipulation déclarée réalisée ; schéma, flux exact non établi |
+| Modification des durées | Manipulation déclarée réalisée ; valeurs finales non conservées |
+
+Les PNG de `screenshots/` constituent les captures disponibles ; les SVG de `illustrations/` sont des synthèses ou des schémas explicatifs. Les trois dernières manipulations restent à étayer par des captures réelles. La collection respecte le schéma Postman v2.1. Sur une instance Keycloak 26.8.2 isolée, des requêtes HTTP fondées sur les modèles ont obtenu 200 pour Password Grant, Refresh Grant et Client Credentials avec des identifiants temporaires. Cette nouvelle vérification complète les preuves historiques.
+
+## Ressources
+
+[Vidéo du TP — Partie 1](https://www.youtube.com/watch?v=GkdfhMiok3c) · [Documentation Keycloak](https://www.keycloak.org/documentation)
